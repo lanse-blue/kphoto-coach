@@ -9,47 +9,28 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.util.AttributeSet
-import android.view.MotionEvent
 import android.view.View
-import android.view.WindowInsets
 import com.kphoto.coach.core.BodyPoint
 import com.kphoto.coach.core.CoachPreset
 import com.kphoto.coach.core.GuidanceResult
 import com.kphoto.coach.core.PhotoLine
 import com.kphoto.coach.core.ShootingMode
 import com.kphoto.coach.core.Side
-import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-/**
- * Pure Canvas HUD drawn over the Camera2 TextureView:
- *  - rule-of-thirds grid and the target head position (gold ring / green when ready)
- *  - tracked face box and a movement arrow
- *  - spirit level bubble
- *  - top guidance card (primary instruction + secondary hint + scene pill)
- *  - tap the mode pill to open the 17-preset picker (composition + scene recipes);
- *    tap elsewhere to cycle AUTO / LEFT / RIGHT
- *  - bottom status chips (portrait: 位置 / 距离 / 留白 / 水平 / 视线)
- */
+/** Draw only photographic guides inside the actual preview. */
 class CoachOverlayView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
 ) : View(context, attrs) {
 
-    companion object {
-        const val TOP_BAR_DP = 148f
-        const val BOTTOM_BAR_DP = 132f
-    }
-
-    private val gold = Color.parseColor("#F6C453")
-    private val green = Color.parseColor("#35D07F")
-    private val red = Color.parseColor("#FF6B6B")
-    private val cyan = Color.parseColor("#5AD8F5")
-    private val cardColor = Color.parseColor("#E61A1A1E")
-    private val white = Color.WHITE
+    private val gold = Color.parseColor("#FFD28A")
+    private val green = Color.parseColor("#71E6C0")
+    private val red = gold
+    private val cyan = green
+    var guidesVisible = true
+        set(value) { field = value; invalidate() }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -62,139 +43,46 @@ class CoachOverlayView @JvmOverloads constructor(
 
     private val typeNormal = Typeface.create("sans-serif", Typeface.NORMAL)
     private val typeBold = Typeface.create("sans-serif", Typeface.BOLD)
-    private val typeMedium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
 
     private val tmpContent = RectF()
     private val tmpPreview = RectF()
 
     private var result: GuidanceResult? = null
     private var previewAspect = 4f / 3f
-    private var fps = 0f
-    private var insetTop = 0
-    private var insetBottom = 0
-
-    /** Invoked when the top mode pill is tapped. */
-    var onModeToggle: (() -> Unit)? = null
-    /** Invoked when the preview/HUD is tapped outside the mode pill. */
-    var onCycleSide: (() -> Unit)? = null
-
-    private val modePillRect = RectF()
-    private var downX = 0f
-    private var downY = 0f
-
-    init {
-        isClickable = true
-        setOnApplyWindowInsetsListener { _, insets: WindowInsets ->
-            insetTop = insets.systemWindowInsetTop
-            insetBottom = insets.systemWindowInsetBottom
-            invalidate()
-            insets
-        }
-    }
-
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        requestApplyInsets()
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                downX = event.x
-                downY = event.y
-                return true
-            }
-            MotionEvent.ACTION_UP -> {
-                val slop = dp(12f)
-                if (abs(event.x - downX) <= slop && abs(event.y - downY) <= slop) {
-                    if (modePillRect.contains(event.x, event.y)) {
-                        onModeToggle?.invoke()
-                    } else {
-                        onCycleSide?.invoke()
-                    }
-                    performClick()
-                }
-                return true
-            }
-            MotionEvent.ACTION_MOVE -> return true
-            else -> return super.onTouchEvent(event)
-        }
-    }
-
-    override fun performClick(): Boolean {
-        super.performClick()
-        return true
-    }
-
-    fun update(result: GuidanceResult?, previewAspect: Float, fps: Float = 0f) {
+    fun update(result: GuidanceResult?, previewAspect: Float) {
         this.result = result
         this.previewAspect = previewAspect
-        this.fps = fps
         invalidate()
     }
 
-    fun clear() {
-        result = null
-        fps = 0f
-        invalidate()
-    }
+    fun clear() = update(null, previewAspect)
 
-    /** Area between the top card and the bottom chips where the camera preview lives. */
     fun previewContentRect(out: RectF = RectF()): RectF {
-        val top = insetTop + dp(TOP_BAR_DP)
-        val bottom = height - insetBottom - dp(BOTTOM_BAR_DP)
-        out.set(0f, top.toFloat(), width.toFloat(), max(top + 1, bottom).toFloat())
+        out.set(0f, 0f, width.toFloat(), height.toFloat())
         return out
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (width == 0 || height == 0) return
-
-        val content = previewContentRect(tmpContent)
-        val pr = fitCenter(previewAspect.coerceIn(0.3f, 2.5f), content, tmpPreview)
-
-        stroke.pathEffect = null
-        stroke.strokeWidth = dp(1f)
-        stroke.color = Color.argb(40, 255, 255, 255)
-        canvas.drawRect(pr, stroke)
-
-        val res = result
-        if (res == null) {
-            drawText(canvas, "正在识别画面…", content.centerX(), content.centerY(), 16f, white, false, Paint.Align.CENTER)
-            drawTopCard(canvas, null)
-            drawBottomChips(canvas, null)
-            return
-        }
-
+        val res = result ?: return
+        if (!guidesVisible || width == 0 || height == 0) return
+        val pr = fitCenter(previewAspect.coerceIn(0.3f, 2.5f), previewContentRect(tmpContent), tmpPreview)
+        canvas.save()
+        canvas.clipRect(pr)
         drawThirds(canvas, pr)
         drawGuides(canvas, pr, res)
-        drawBody(canvas, pr, res)
+        if (res.preset == CoachPreset.PORTRAIT_TRIANGLE) drawBody(canvas, pr, res)
         drawLandmarkGuide(canvas, pr, res)
         drawExtraTargets(canvas, pr, res)
         drawLevel(canvas, pr, res)
         if (res.face != null) drawFaceAndTarget(canvas, pr, res)
-        drawTopCard(canvas, res)
-        drawBottomChips(canvas, res)
-
-        if (fps > 0f) {
-            drawText(
-                canvas,
-                String.format(Locale.US, "%.1f fps", fps),
-                pr.right - dp(8f),
-                pr.bottom - dp(8f),
-                10f,
-                Color.argb(150, 255, 255, 255),
-                false,
-                Paint.Align.RIGHT
-            )
-        }
+        canvas.restore()
     }
 
     private fun drawThirds(canvas: Canvas, pr: RectF) {
         stroke.strokeWidth = dp(1f)
         stroke.color = Color.argb(64, 255, 255, 255)
-        stroke.pathEffect = DashPathEffect(floatArrayOf(dp(5f), dp(5f)), 0f)
+        stroke.pathEffect = null
         val x1 = pr.left + pr.width() / 3f
         val x2 = pr.left + pr.width() * 2f / 3f
         val y1 = pr.top + pr.height() / 3f
@@ -210,17 +98,14 @@ class CoachOverlayView @JvmOverloads constructor(
     private fun drawGuides(canvas: Canvas, pr: RectF, res: GuidanceResult) {
         if (res.guideSegments.isEmpty()) return
         stroke.pathEffect = null
-        stroke.strokeWidth = dp(2.2f)
-        stroke.color = Color.argb(225, Color.red(cyan), Color.green(cyan), Color.blue(cyan))
+        stroke.strokeWidth = dp(1.25f)
+        stroke.color = Color.argb(185, Color.red(cyan), Color.green(cyan), Color.blue(cyan))
         for (line: PhotoLine in res.guideSegments) {
             val x1 = pr.left + line.x1 * pr.width()
             val y1 = pr.top + line.y1 * pr.height()
             val x2 = pr.left + line.x2 * pr.width()
             val y2 = pr.top + line.y2 * pr.height()
             canvas.drawLine(x1, y1, x2, y2, stroke)
-            fill.color = cyan
-            canvas.drawCircle(x1, y1, dp(4.5f), fill)
-            canvas.drawCircle(x2, y2, dp(4.5f), fill)
         }
     }
 
@@ -304,8 +189,8 @@ class CoachOverlayView @JvmOverloads constructor(
     private fun drawLevel(canvas: Canvas, pr: RectF, res: GuidanceResult) {
         val cx = pr.centerX()
         val cy = pr.top + dp(26f)
-        val half = dp(54f)
-        val halfH = dp(15f)
+        val half = dp(45f)
+        val halfH = dp(12f)
         fill.color = Color.argb(150, 14, 14, 16)
         canvas.drawRoundRect(cx - half, cy - halfH, cx + half, cy + halfH, halfH, halfH, fill)
 
@@ -321,7 +206,7 @@ class CoachOverlayView @JvmOverloads constructor(
         // Bubble moves toward the raised side, like a real spirit level.
         val offset = -(res.rollDeg / 15f).coerceIn(-1f, 1f) * dp(34f)
         fill.color = if (res.levelOk) green else red
-        canvas.drawCircle(cx + offset, cy, dp(5f), fill)
+        canvas.drawCircle(cx + offset, cy, dp(3.5f), fill)
     }
 
     private fun drawFaceAndTarget(canvas: Canvas, pr: RectF, res: GuidanceResult) {
@@ -403,118 +288,6 @@ class CoachOverlayView @JvmOverloads constructor(
         canvas.drawPath(path, fill)
     }
 
-    private fun drawTopCard(canvas: Canvas, res: GuidanceResult?) {
-        val left = dp(16f)
-        val right = width - dp(16f)
-        val top = insetTop + dp(10f)
-        val bottom = top + dp(124f)
-        val radius = dp(20f)
-
-        fill.color = cardColor
-        canvas.drawRoundRect(left, top, right, bottom, radius, radius, fill)
-
-        // Accent bar
-        fill.color = if (res != null && res.allGood) green else gold
-        canvas.drawRoundRect(left, top + dp(20f), left + dp(4f), bottom - dp(20f), dp(2f), dp(2f), fill)
-
-        val contentLeft = left + dp(18f)
-        val contentRight = right - dp(14f)
-
-        // Header row: brand + mode pill + scene pill
-        drawText(canvas, "构图教练", contentLeft, top + dp(25f), 12f, gold, true, Paint.Align.LEFT)
-
-        val modeText = when {
-            res == null -> "自动推荐"
-            res.preset != CoachPreset.AUTO -> res.preset.label
-            else -> modeLabel(res.shootingMode)
-        }
-        text.typeface = typeMedium
-        text.textSize = sp(10.5f)
-        text.textAlign = Paint.Align.LEFT
-        val modeWidth = text.measureText(modeText) + dp(14f)
-        val modeLeft = contentLeft + dp(56f)
-        val modeTop = top + dp(10f)
-        val modeBottom = top + dp(30f)
-        modePillRect.set(modeLeft, modeTop, modeLeft + modeWidth, modeBottom)
-        fill.color = Color.argb(28, 246, 196, 83)
-        canvas.drawRoundRect(modePillRect, dp(10f), dp(10f), fill)
-        stroke.color = Color.argb(150, 246, 196, 83)
-        stroke.strokeWidth = dp(1f)
-        stroke.pathEffect = null
-        canvas.drawRoundRect(modePillRect, dp(10f), dp(10f), stroke)
-        drawText(canvas, modeText, modeLeft + dp(7f), modeBottom - dp(6f), 10.5f, gold, true, Paint.Align.LEFT)
-
-        val scene = res?.sceneText ?: "识别中"
-        text.typeface = typeMedium
-        text.textSize = sp(11.5f)
-        val sceneW = text.measureText(scene)
-        val pillRight = contentRight
-        val pillLeft = pillRight - sceneW - dp(18f)
-        val pillTop = top + dp(10f)
-        val pillBottom = top + dp(30f)
-        fill.color = Color.argb(36, 255, 255, 255)
-        canvas.drawRoundRect(pillLeft, pillTop, pillRight, pillBottom, dp(10f), dp(10f), fill)
-        drawText(canvas, scene, pillLeft + dp(9f), pillBottom - dp(6f), 11.5f, white, false, Paint.Align.LEFT)
-
-        // Primary instruction (shrinks to fit)
-        val primary = res?.primary ?: "准备中…"
-        val secondary = res?.secondary ?: "把镜头对准想拍的人或景"
-        drawFittedText(canvas, primary, contentLeft, top + dp(72f), contentRight - contentLeft, 23f, white, true)
-        drawFittedText(canvas, secondary, contentLeft, top + dp(102f), contentRight - contentLeft, 13.5f, Color.argb(200, 255, 255, 255), false)
-    }
-
-    private fun modeLabel(mode: ShootingMode): String = when (mode) {
-        ShootingMode.PORTRAIT -> "人像"
-        ShootingMode.CHECKIN_LANDMARK -> "打卡·地标"
-        ShootingMode.CHECKIN_ATMOSPHERE -> "打卡·氛围"
-        ShootingMode.LANDSCAPE -> "风光"
-        ShootingMode.FOOD -> "美食"
-        ShootingMode.ARCHITECTURE -> "建筑"
-        ShootingMode.NIGHT -> "夜景"
-        ShootingMode.STREET -> "街拍"
-    }
-
-    private fun drawBottomChips(canvas: Canvas, res: GuidanceResult?) {
-        val chips = res?.statuses ?: return
-        if (chips.isEmpty()) return
-        val left = dp(16f)
-        val right = width - dp(16f)
-        val n = chips.size
-        val rows = if (n <= 5) 1 else 2
-        val perRow = (n + rows - 1) / rows
-        val gapX = dp(6f)
-        val gapY = dp(5f)
-        val rowH = dp(40f)
-        val bottom = height - insetBottom - dp(18f)
-        val top = bottom - rows * rowH - (rows - 1) * gapY
-
-        for (row in 0 until rows) {
-            val start = row * perRow
-            val end = min(n, start + perRow)
-            if (start >= end) continue
-            val rowTop = top + row * (rowH + gapY)
-            val rowBottom = rowTop + rowH
-            val count = end - start
-            val cw = (right - left - gapX * (count - 1)) / count
-            for (i in start until end) {
-                val chip = chips[i]
-                val idx = i - start
-                val l = left + idx * (cw + gapX)
-                val r = l + cw
-                fill.color = Color.argb(26, 255, 255, 255)
-                canvas.drawRoundRect(l, rowTop, r, rowBottom, dp(11f), dp(11f), fill)
-                val color = if (chip.ok) green else red
-                stroke.color = Color.argb(170, Color.red(color), Color.green(color), Color.blue(color))
-                stroke.strokeWidth = dp(1f)
-                stroke.pathEffect = null
-                canvas.drawRoundRect(l, rowTop, r, rowBottom, dp(11f), dp(11f), stroke)
-
-                val label = "${chip.label} ${chip.detail}"
-                drawFittedTextCentered(canvas, label, (l + r) / 2f, rowTop + dp(26f), cw - dp(8f), 12.5f, color, true)
-            }
-        }
-    }
-
     private fun drawText(
         canvas: Canvas,
         value: String,
@@ -530,50 +303,6 @@ class CoachOverlayView @JvmOverloads constructor(
         text.color = color
         text.textAlign = align
         canvas.drawText(value, x, baselineY, text)
-    }
-
-    private fun drawFittedText(
-        canvas: Canvas,
-        value: String,
-        x: Float,
-        baselineY: Float,
-        maxWidth: Float,
-        maxSizeSp: Float,
-        color: Int,
-        bold: Boolean
-    ) {
-        var size = maxSizeSp
-        text.typeface = if (bold) typeBold else typeNormal
-        text.textSize = sp(size)
-        while (size > 12f && text.measureText(value) > maxWidth) {
-            size -= 0.5f
-            text.textSize = sp(size)
-        }
-        text.color = color
-        text.textAlign = Paint.Align.LEFT
-        canvas.drawText(value, x, baselineY, text)
-    }
-
-    private fun drawFittedTextCentered(
-        canvas: Canvas,
-        value: String,
-        centerX: Float,
-        baselineY: Float,
-        maxWidth: Float,
-        maxSizeSp: Float,
-        color: Int,
-        bold: Boolean
-    ) {
-        var size = maxSizeSp
-        text.typeface = if (bold) typeBold else typeNormal
-        text.textSize = sp(size)
-        while (size > 9f && text.measureText(value) > maxWidth) {
-            size -= 0.5f
-            text.textSize = sp(size)
-        }
-        text.color = color
-        text.textAlign = Paint.Align.CENTER
-        canvas.drawText(value, centerX, baselineY, text)
     }
 
     private fun fitCenter(aspect: Float, area: RectF, out: RectF): RectF {

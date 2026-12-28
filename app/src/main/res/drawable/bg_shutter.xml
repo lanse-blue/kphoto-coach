@@ -3,10 +3,10 @@
     <item>
         <shape android:shape="oval">
             <solid android:color="#33000000" />
-            <stroke android:width="4dp" android:color="#FFFFFFFF" />
+            <stroke android:width="3dp" android:color="#FFFFFFFF" />
         </shape>
     </item>
-    <item android:bottom="8dp" android:left="8dp" android:right="8dp" android:top="8dp">
+    <item android:bottom="6dp" android:left="6dp" android:right="6dp" android:top="6dp">
         <shape android:shape="oval">
             <solid android:color="#FFFFFFFF" />
         </shape>

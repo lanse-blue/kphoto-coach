@@ -47,6 +47,36 @@ class FrameFeatureAnalyzerTest {
     }
 
     @Test
+    fun consecutiveEdgesAndSizeChangesDoNotLeakFrameState() {
+        val horizontal = pixels(97, 65) { _, y -> if (y < 32) -1 else 0 }
+        val vertical = pixels(97, 65) { x, _ -> if (x < 48) -1 else 0 }
+        val first = FrameFeatureAnalyzer.analyze(horizontal, 97, 65)
+        val firstLines = first.lines.toList()
+        assertTrue(firstLines.isNotEmpty())
+        assertEquals(31.5f / 65, first.horizonY!!, 0f)
+        assertEquals(2f / 63, first.backgroundClutter, 0f)
+        val second = FrameFeatureAnalyzer.analyze(vertical, 97, 65)
+        assertTrue(second.lines.isNotEmpty())
+        assertEquals(null, second.horizonY)
+        assertEquals(firstLines, first.lines)
+        assertEquals(first, FrameFeatureAnalyzer.analyze(horizontal, 97, 65))
+
+        // 像素总数相同，但行宽和边界改变。
+        FrameFeatureAnalyzer.analyze(horizontal, 65, 97)
+        assertEquals(second, FrameFeatureAnalyzer.analyze(vertical, 97, 65))
+    }
+
+    @Test
+    fun minimumFrameRetainsUnsaturatedClarity() {
+        val frame = IntArray(24 * 24)
+        frame[12 * 24 + 12] = 0xFF202020.toInt()
+        val features = FrameFeatureAnalyzer.analyze(frame, 24, 24)
+        val luma = 32f / 255f
+        assertEquals(20f * luma * luma / (22 * 22) / 0.0022f, features.clarity, 1e-6f)
+        assertTrue(features.lines.isEmpty())
+    }
+
+    @Test
     fun horizonLineAndClarityAreDetected() {
         val f = FrameFeatureAnalyzer.analyze(
             pixels(96, 64) { _, y -> if (y < 32) 0xFFF0F0F0.toInt() else 0xFF101010.toInt() },

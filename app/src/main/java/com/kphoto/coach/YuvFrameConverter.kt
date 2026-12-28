@@ -9,6 +9,8 @@ import android.media.Image
  * Rotation is folded into the destination coordinates so only one copy is made.
  */
 object YuvFrameConverter {
+    // createBitmap copies the colors; the camera thread can reuse its scratch space.
+    private val scratch = ThreadLocal<IntArray>()
 
     fun toUprightBitmap(image: Image, rotationDegrees: Int): Bitmap {
         require(image.format == ImageFormat.YUV_420_888) { "unsupported image format" }
@@ -30,7 +32,8 @@ object YuvFrameConverter {
         val rot = ((rotationDegrees % 360) + 360) % 360
         val outW = if (rot == 0 || rot == 180) w else h
         val outH = if (rot == 0 || rot == 180) h else w
-        val pixels = IntArray(outW * outH)
+        val pixels = scratch.get()?.takeIf { it.size >= outW * outH }
+            ?: IntArray(outW * outH).also { scratch.set(it) }
         val rScale = 1.402f
         val gUScale = 0.344136f
         val gVScale = 0.714136f

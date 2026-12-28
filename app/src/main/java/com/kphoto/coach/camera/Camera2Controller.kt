@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.Rational
 import android.util.Size
@@ -127,8 +128,16 @@ class Camera2Controller(
     private var previewSurface: Surface? = null
     private var imageReader: ImageReader? = null
     private var stillReader: ImageReader? = null
-    private var pendingCapture: ((ByteArray) -> Unit)? = null
-    private var pendingCaptureError: ((String) -> Unit)? = null
+    private class Shot(val captured: (ByteArray) -> Unit, val failed: (String) -> Unit)
+    private var pendingCapture: Shot? = null
+    private val captureTimeout = Runnable {
+        if (pendingCapture == null) return@Runnable
+        failCapture("拍照超时，请重试")
+        // Retire the reader so a delayed JPEG cannot satisfy the next shot.
+        val st = previewSurfaceTexture ?: return@Runnable
+        teardownCameraLocked(quit = false)
+        if (running && !released) openSurfaceLocked(st)
+    }
     private var cameraId: String? = null
     private var characteristics: CameraCharacteristics? = null
     private var capabilities: CameraCapabilities? = null
@@ -141,17 +150,24 @@ class Camera2Controller(
     private var session: CameraCaptureSession? = null
     private var opening = false
     private var running = false
-    private var released = false
+    @Volatile private var released = false
     private var lastAnalyzeAt = 0L
 
     @Volatile var settings: CameraSettings = CameraSettings()
         private set
 
-    private val stateCallback = object : CameraDevice.StateCallback() {
+    private fun stateCallback() = object : CameraDevice.StateCallback() {
+        private var delivered = false
+
         override fun onOpened(camera: CameraDevice) {
+            delivered = true
             opening = false
-            if (!running || released) {
+            if (!running || released || previewSurface == null) {
                 camera.close()
+                if (released) {
+                    teardownCameraLocked(quit = true)
+                    thread.quitSafely()
+                }
                 return
             }
             device = camera
@@ -159,27 +175,24 @@ class Camera2Controller(
         }
 
         override fun onDisconnected(camera: CameraDevice) {
-            if (device === camera) {
-                session?.close()
-                session = null
-                device = null
-            }
-            opening = false
-            running = false
-            camera.close()
-            reportError("相机连接已断开")
+            cameraFailed(camera, "相机连接已断开")
         }
 
         override fun onError(camera: CameraDevice, error: Int) {
-            if (device === camera) {
-                session?.close()
-                session = null
-                device = null
+            cameraFailed(camera, "相机错误：${cameraErrorName(error)}")
+        }
+
+        private fun cameraFailed(camera: CameraDevice, message: String) {
+            if (device !== camera && delivered) {
+                camera.close()
+                return
             }
+            delivered = true
             opening = false
-            running = false
-            camera.close()
-            reportError("相机错误：${cameraErrorName(error)}")
+            if (device !== camera) camera.close()
+            if (running && previewSurface != null) reportError(message)
+            teardownCameraLocked(quit = released)
+            if (released) thread.quitSafely()
         }
 
         override fun onClosed(camera: CameraDevice) {
@@ -192,7 +205,7 @@ class Camera2Controller(
 
     private val sessionCallback = object : CameraCaptureSession.StateCallback() {
         override fun onConfigured(captureSession: CameraCaptureSession) {
-            if (!running || released || device == null) {
+            if (!running || released || captureSession.device !== device) {
                 captureSession.close()
                 return
             }
@@ -201,7 +214,8 @@ class Camera2Controller(
         }
 
         override fun onConfigureFailed(captureSession: CameraCaptureSession) {
-            running = false
+            if (captureSession.device !== device) return
+            teardownCameraLocked(quit = false)
             reportError("无法创建相机预览会话")
         }
     }
@@ -212,14 +226,17 @@ class Camera2Controller(
             request: CaptureRequest,
             failure: CaptureFailure
         ) {
-            val err = pendingCaptureError
-            pendingCapture = null
-            pendingCaptureError = null
+            if (request.tag !== pendingCapture) return
             Log.w(TAG, "capture failed reason=${failure.reason}")
-            if (err != null) {
-                mainHandler.post { err("拍照失败（${failure.reason}）") }
-            }
+            failCapture("拍照失败（${failure.reason}）")
         }
+    }
+
+    private fun failCapture(message: String) {
+        val shot = pendingCapture ?: return
+        pendingCapture = null
+        handler.removeCallbacks(captureTimeout)
+        mainHandler.post { shot.failed(message) }
     }
 
     /** Attaches the TextureView surface callbacks; call once from onCreate. */
@@ -236,8 +253,10 @@ class Camera2Controller(
 
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                 // We own the Surface wrapper, so release it after the camera is torn down.
-                detachSurface()
-                return false
+                return !handler.post {
+                    if (previewSurfaceTexture === st) teardownCameraLocked(quit = false)
+                    st.release()
+                }
             }
 
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
@@ -248,51 +267,45 @@ class Camera2Controller(
 
     /** Starts (or resumes) the camera session. Safe to call repeatedly. */
     fun start() {
-        if (released || running) return
-        running = true
+        if (released) return
         val view = textureView
         if (view == null) {
-            running = false
             reportError("没有预览视图")
             return
         }
-        displayRotationDegrees = when (view.display?.rotation ?: Surface.ROTATION_0) {
+        val rotation = when (view.display?.rotation ?: Surface.ROTATION_0) {
             Surface.ROTATION_90 -> 90
             Surface.ROTATION_180 -> 180
             Surface.ROTATION_270 -> 270
             else -> 0
         }
         val st = if (view.isAvailable) view.surfaceTexture else null
-        if (st == null) {
-            // onSurfaceTextureAvailable will attach once the surface exists.
-            return
-        }
         handler.post {
-            if (!running || released) return@post
-            try {
-                openCameraLocked(st)
-            } catch (t: Throwable) {
-                Log.e(TAG, "openCamera failed", t)
-                reportError("相机启动失败：${t.message ?: t.javaClass.simpleName}")
-            }
+            if (released) return@post
+            running = true
+            displayRotationDegrees = rotation
+            if (st != null) openSurfaceLocked(st)
         }
     }
 
     /** Closes the camera but keeps the TextureView listener for the next start(). */
     fun stop() {
-        if (!running) return
-        running = false
-        handler.post { teardownCameraLocked(quit = false) }
+        if (released) return
+        handler.post {
+            running = false
+            teardownCameraLocked(quit = false)
+        }
     }
 
     /** Releases everything including the HandlerThread; call from onDestroy. */
     fun release() {
         if (released) return
         released = true
-        running = false
         handler.post {
+            running = false
             teardownCameraLocked(quit = true)
-            thread.quitSafely()
+            // An outstanding open must still deliver its device for closing.
+            if (!opening) thread.quitSafely()
         }
         textureView?.surfaceTextureListener = null
         textureView = null
@@ -308,6 +321,10 @@ class Camera2Controller(
 
     /** Takes one JPEG using the current [CameraSettings] and returns its bytes. */
     fun takePhoto(onCaptured: (ByteArray) -> Unit, onError: (String) -> Unit) {
+        if (released) {
+            mainHandler.post { onError("相机未就绪") }
+            return
+        }
         handler.post {
             if (!running || released) {
                 mainHandler.post { onError("相机未就绪") }
@@ -326,62 +343,45 @@ class Camera2Controller(
                 mainHandler.post { onError("正在拍照，请稍候") }
                 return@post
             }
+            val shot = Shot(onCaptured, onError)
+            val snapshot = settings
+            pendingCapture = shot
             try {
                 val builder = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
                 builder.addTarget(still.surface)
-                populateRequest(builder, settings, caps, chars)
+                populateRequest(builder, snapshot, caps, chars)
                 builder.set(CaptureRequest.JPEG_ORIENTATION, rotationDegrees)
-                pendingCapture = onCaptured
-                pendingCaptureError = onError
+                builder.setTag(shot)
                 capSession.capture(builder.build(), captureCallback, handler)
+                val exposureMs = if (snapshot.proMode && snapshot.manualExposure) {
+                    snapshot.shutterNs.coerceIn(caps.exposureTimeRangeNs ?: 0L..0L) / 1_000_000L
+                } else 0L
+                handler.postDelayed(captureTimeout, 10_000L + exposureMs * 3)
             } catch (t: Throwable) {
-                pendingCapture = null
-                pendingCaptureError = null
                 Log.e(TAG, "takePhoto failed", t)
-                mainHandler.post { onError("拍照失败：${t.message ?: t.javaClass.simpleName}") }
+                failCapture("拍照失败：${t.message ?: t.javaClass.simpleName}")
             }
         }
     }
 
     private fun attachSurface(st: SurfaceTexture) {
         handler.post {
-            if (!running || released) return@post
-            try {
-                openCameraLocked(st)
-            } catch (t: Throwable) {
-                Log.e(TAG, "attachSurface failed", t)
-                reportError("相机启动失败：${t.message ?: t.javaClass.simpleName}")
-            }
+            if (running && !released) openSurfaceLocked(st)
         }
     }
 
-    private fun detachSurface() {
-        running = false
-        handler.post {
+    private fun openSurfaceLocked(st: SurfaceTexture) {
+        try {
+            openCameraLocked(st)
+        } catch (t: Throwable) {
             teardownCameraLocked(quit = false)
-            releasePreviewSurfaceLocked()
-            val st = previewSurfaceTexture
-            previewSurfaceTexture = null
-            if (st != null) {
-                mainHandler.post { st.release() }
-            }
+            Log.e(TAG, "openCamera failed", t)
+            reportError("相机启动失败：${t.message ?: t.javaClass.simpleName}")
         }
     }
 
     private fun openCameraLocked(st: SurfaceTexture) {
-        if (device != null || opening) {
-            // Already open; a new surface needs a fresh session.
-            if (previewSurfaceTexture !== st) {
-                releasePreviewSurfaceLocked()
-                previewSurfaceTexture = st
-                previewSurface = Surface(st)
-                val dev = device
-                if (dev != null) createSessionLocked() else if (!opening) {
-                    // openCamera callback will create the session using the new surface.
-                }
-            }
-            return
-        }
+        if (previewSurfaceTexture !== st && previewSurface != null) teardownCameraLocked(quit = false)
         if (previewSurface == null || previewSurfaceTexture !== st) {
             releasePreviewSurfaceLocked()
             previewSurfaceTexture = st
@@ -401,9 +401,10 @@ class Camera2Controller(
             capabilities = caps
             previewSize = caps.previewSize
             analysisSize = caps.analysisSize
-            rotationDegrees = computeRotationDegrees(chars)
-            mainHandler.post { onCapabilities(caps) }
+            mainHandler.post { if (!released) onCapabilities(caps) }
         }
+        rotationDegrees = computeRotationDegrees(characteristics ?: return)
+        if (device != null) return
         val caps = capabilities ?: return
         st.setDefaultBufferSize(caps.previewSize.width, caps.previewSize.height)
         if (imageReader == null) createImageReaderLocked(caps)
@@ -416,12 +417,10 @@ class Camera2Controller(
         if (device != null || opening || !running || released) return
         try {
             opening = true
-            manager.openCamera(id, stateCallback, handler)
+            manager.openCamera(id, stateCallback(), handler)
         } catch (t: Throwable) {
             opening = false
-            running = false
-            Log.e(TAG, "CameraManager.openCamera failed", t)
-            reportError("相机启动失败：${t.message ?: t.javaClass.simpleName}")
+            throw t
         }
     }
 
@@ -434,27 +433,20 @@ class Camera2Controller(
             3
         ).apply {
             setOnImageAvailableListener({ reader ->
-                if (!running || released) {
-                    reader.acquireLatestImage()?.close()
-                    return@setOnImageAvailableListener
-                }
-                val now = System.currentTimeMillis()
-                if (now - lastAnalyzeAt < ANALYSIS_INTERVAL_MS) {
-                    reader.acquireLatestImage()?.close()
-                    return@setOnImageAvailableListener
-                }
-                val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
-                lastAnalyzeAt = now
+                if (reader !== imageReader || !running || released) return@setOnImageAvailableListener
                 try {
-                    val bitmap = YuvFrameConverter.toUprightBitmap(image, rotationDegrees)
-                    image.close()
+                    val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+                    val bitmap = image.use {
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastAnalyzeAt < ANALYSIS_INTERVAL_MS || analyzer.busy) {
+                            return@setOnImageAvailableListener
+                        }
+                        lastAnalyzeAt = now
+                        YuvFrameConverter.toUprightBitmap(it, rotationDegrees)
+                    }
                     analyzer.analyze(bitmap)
                 } catch (t: Throwable) {
                     Log.w(TAG, "analysis conversion failed", t)
-                    try {
-                        image.close()
-                    } catch (_: Throwable) {
-                    }
                 }
             }, handler)
         }
@@ -470,22 +462,24 @@ class Camera2Controller(
         ).apply {
             Log.d(TAG, "stillReader surface=${caps.photoSize.width}x${caps.photoSize.height}")
             setOnImageAvailableListener({ reader ->
-                val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
-                Log.d(TAG, "still image ${image.width}x${image.height} format=${image.format}")
-                val captured = pendingCapture
-                val failed = pendingCaptureError
-                pendingCapture = null
-                pendingCaptureError = null
+                if (reader !== stillReader) return@setOnImageAvailableListener
                 try {
-                    val buffer = image.planes[0].buffer
-                    val bytes = ByteArray(buffer.remaining())
-                    buffer.get(bytes)
-                    mainHandler.post { captured?.invoke(bytes) }
+                    val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+                    val shot = pendingCapture ?: run {
+                        image.close()
+                        return@setOnImageAvailableListener
+                    }
+                    val bytes = image.use {
+                        val buffer = it.planes[0].buffer
+                        check(buffer.hasRemaining())
+                        ByteArray(buffer.remaining()).also { data -> buffer.get(data) }
+                    }
+                    pendingCapture = null
+                    handler.removeCallbacks(captureTimeout)
+                    mainHandler.post { shot.captured(bytes) }
                 } catch (t: Throwable) {
                     Log.w(TAG, "JPEG read failed", t)
-                    mainHandler.post { failed?.invoke("读取照片失败") }
-                } finally {
-                    image.close()
+                    failCapture("读取照片失败")
                 }
             }, handler)
         }
@@ -508,11 +502,13 @@ class Camera2Controller(
             )
         } catch (t: Throwable) {
             Log.e(TAG, "createCaptureSession failed", t)
+            teardownCameraLocked(quit = false)
             reportError("无法创建相机预览会话")
         }
     }
 
     private fun teardownCameraLocked(quit: Boolean) {
+        analyzer.invalidateSession()
         try {
             session?.close()
         } catch (_: Throwable) {
@@ -523,7 +519,6 @@ class Camera2Controller(
         } catch (_: Throwable) {
         }
         device = null
-        opening = false
         try {
             imageReader?.close()
         } catch (_: Throwable) {
@@ -534,8 +529,7 @@ class Camera2Controller(
         } catch (_: Throwable) {
         }
         stillReader = null
-        pendingCapture = null
-        pendingCaptureError = null
+        failCapture("拍照已取消")
         // Keep the capability info so a resume can reuse it; free the surface.
         releasePreviewSurfaceLocked()
         previewSurfaceTexture = null
@@ -791,6 +785,6 @@ class Camera2Controller(
     }
 
     private fun reportError(message: String) {
-        mainHandler.post { onError(message) }
+        mainHandler.post { if (!released) onError(message) }
     }
 }

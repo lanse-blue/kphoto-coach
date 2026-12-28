@@ -16,17 +16,39 @@ import kotlin.math.sqrt
  */
 object FrameFeatureAnalyzer {
     private const val MIN_SIZE = 24
+    private const val THETA_COUNT = 36
+    private const val MAX_POINTS = 1400
+    private val cosT = FloatArray(THETA_COUNT) { cos(Math.toRadians(it * 5.0)).toFloat() }
+    private val sinT = FloatArray(THETA_COUNT) { sin(Math.toRadians(it * 5.0)).toFloat() }
+
+    // 每个分析线程仅保留最近一种尺寸，避免不同线程或不同宽高共用梯度边界。
+    private class Scratch(val width: Int, val height: Int) {
+        val lum = FloatArray(width * height)
+        val sat = FloatArray(lum.size)
+        val mag = FloatArray(lum.size)
+        val rowEnergy = FloatArray(height)
+        val sampleStep = max(1, lum.size / 1024)
+        val sample = FloatArray((lum.size - 1) / sampleStep + 1)
+        val xs = FloatArray(MAX_POINTS)
+        val ys = FloatArray(MAX_POINTS)
+        private val diagonal = hypot(width.toFloat(), height.toFloat())
+        val rhoCount = (diagonal * 2f).toInt() + 1
+        val rhoOffset = diagonal.toInt()
+        val acc = IntArray(THETA_COUNT * rhoCount)
+    }
+    private val scratch = ThreadLocal<Scratch>()
 
     fun analyze(pixels: IntArray, width: Int, height: Int): ImageFeatures {
         if (width < MIN_SIZE || height < MIN_SIZE || pixels.size < width * height) {
             return ImageFeatures()
         }
         val n = width * height
-        val lum = FloatArray(n)
-        val sat = FloatArray(n)
+        val buffers = scratch.get()?.takeIf { it.width == width && it.height == height }
+            ?: Scratch(width, height).also { scratch.set(it) }
+        val lum = buffers.lum
+        val sat = buffers.sat
         var lumSum = 0f
         var visibleColors = 0
-        val hueBins = IntArray(12)
         val coloredPixels = IntArray(12)
         var coloredTotal = 0
 
@@ -61,53 +83,40 @@ object FrameFeatureAnalyzer {
             }
         }
 
-        // 清晰度：Laplacian 方差
+        // 同一次邻域扫描计算清晰度、Sobel 梯度和地平线行能量。
         var lapSum = 0f
-        var lapCount = 0
-        for (y in 1 until height - 1) {
-            val row = y * width
-            for (x in 1 until width - 1) {
-                val i = row + x
-                val lap = 4f * lum[i] - lum[i - 1] - lum[i + 1] - lum[i - width] - lum[i + width]
-                lapSum += lap * lap
-                lapCount++
-            }
-        }
-        val lapVariance = if (lapCount > 0) lapSum / lapCount else 0f
-        val clarity = (lapVariance / 0.0022f).coerceIn(0f, 1f)
-
-        // Sobel 梯度（背景杂乱度、视觉重量、地平线、Hough 都用）
-        val mag = FloatArray(n)
-        val gy = FloatArray(n)
+        val mag = buffers.mag
+        val rowEnergy = buffers.rowEnergy
         var edgeCount = 0
         var weightSum = 0f
         var leftW = 0f
         var topW = 0f
-        var counter = 0
         for (y in 1 until height - 1) {
             val row = y * width
+            var energy = 0f
             for (x in 1 until width - 1) {
                 val i = row + x
+                val lap = 4f * lum[i] - lum[i - 1] - lum[i + 1] - lum[i - width] - lum[i + width]
+                lapSum += lap * lap
                 val gxv = (lum[i - width + 1] + 2f * lum[i + 1] + lum[i + width + 1]) -
                     (lum[i - width - 1] + 2f * lum[i - 1] + lum[i + width - 1])
                 val gyv = (lum[i + width - 1] + 2f * lum[i + width] + lum[i + width + 1]) -
                     (lum[i - width - 1] + 2f * lum[i - width] + lum[i - width + 1])
                 val m = sqrt(gxv * gxv + gyv * gyv)
                 mag[i] = m
-                gy[i] = gyv
+                energy += abs(gyv)
                 if (m > 0.22f) edgeCount++
-                val visibleWeight = if (m > 0.12f) {
+                if (m > 0.12f) {
                     val w = m * 0.6f + sat[i] * lum[i] * 0.5f
                     weightSum += w
                     if (x < width / 2) leftW += w
                     if (y < height / 2) topW += w
-                    counter++
-                    w
-                } else 0f
-                if (visibleWeight == 0f) Unit
+                }
             }
+            rowEnergy[y] = energy / (width - 2)
         }
         val innerCount = max(1, (width - 2) * (height - 2))
+        val clarity = (lapSum / innerCount / 0.0022f).coerceIn(0f, 1f)
         val clutter = (edgeCount.toFloat() / innerCount).coerceIn(0f, 1f)
         val leftWeight = if (weightSum > 1e-4f) (leftW / weightSum).coerceIn(0f, 1f) else 0.5f
         val topWeight = if (weightSum > 1e-4f) (topW / weightSum).coerceIn(0f, 1f) else 0.5f
@@ -138,16 +147,6 @@ object FrameFeatureAnalyzer {
         val symmetry = (1f - (symDiff / max(1, symCount)) / 0.13f).coerceIn(0f, 1f)
 
         // 地平线：最强的长水平边缘行（只取中部）
-        val rowEnergy = FloatArray(height)
-        for (y in 1 until height - 1) {
-            var sum = 0f
-            var cnt = 0
-            for (x in 1 until width - 1) {
-                sum += abs(gy[y * width + x])
-                cnt++
-            }
-            rowEnergy[y] = if (cnt > 0) sum / cnt else 0f
-        }
         var bestY = -1
         var bestEnergy = 0f
         var totalRowEnergy = 0f
@@ -168,7 +167,7 @@ object FrameFeatureAnalyzer {
             (bestY + 0.5f) / height
         } else null
 
-        val lines = detectLines(mag, width, height)
+        val lines = detectLines(buffers)
 
         return ImageFeatures(
             available = true,
@@ -185,14 +184,16 @@ object FrameFeatureAnalyzer {
     }
 
     /** 轻量 Hough：36 个角度方向，最多返回 4 条经过非极大值抑制的长直线。 */
-    private fun detectLines(mag: FloatArray, width: Int, height: Int): List<PhotoLine> {
+    private fun detectLines(buffers: Scratch): List<PhotoLine> {
+        val width = buffers.width
+        val height = buffers.height
+        val mag = buffers.mag
         val cx = (width - 1) / 2f
         val cy = (height - 1) / 2f
-        val maxPoints = 1400
-        val xs = FloatArray(maxPoints)
-        val ys = FloatArray(maxPoints)
+        val xs = buffers.xs
+        val ys = buffers.ys
         var count = 0
-        val threshold = max(0.24f, percentileThreshold(mag, 0.90))
+        val threshold = max(0.24f, percentileThreshold(buffers, 0.90))
         for (y in 1 until height - 1 step 2) {
             for (x in 1 until width - 1 step 2) {
                 val i = y * width + x
@@ -200,29 +201,21 @@ object FrameFeatureAnalyzer {
                     xs[count] = x - cx
                     ys[count] = y - cy
                     count++
-                    if (count >= maxPoints) break
+                    if (count >= MAX_POINTS) break
                 }
             }
-            if (count >= maxPoints) break
+            if (count >= MAX_POINTS) break
         }
         if (count < 24) return emptyList()
 
-        val thetaCount = 36
-        val diagonal = hypot(width.toFloat(), height.toFloat())
-        val rhoCount = (diagonal * 2f).toInt() + 1
-        val rhoOffset = (diagonal.toFloat()).toInt()
-        val cosT = FloatArray(thetaCount)
-        val sinT = FloatArray(thetaCount)
-        for (t in 0 until thetaCount) {
-            val a = Math.toRadians(t * 5.0)
-            cosT[t] = cos(a).toFloat()
-            sinT[t] = sin(a).toFloat()
-        }
-        val acc = IntArray(thetaCount * rhoCount)
+        val rhoCount = buffers.rhoCount
+        val rhoOffset = buffers.rhoOffset
+        val acc = buffers.acc
+        acc.fill(0)
         for (p in 0 until count) {
             val px = xs[p]
             val py = ys[p]
-            for (t in 0 until thetaCount) {
+            for (t in 0 until THETA_COUNT) {
                 val rho = px * cosT[t] + py * sinT[t]
                 val ri = Math.round(rho).toInt() + rhoOffset
                 if (ri in 0 until rhoCount) acc[t * rhoCount + ri]++
@@ -230,11 +223,7 @@ object FrameFeatureAnalyzer {
         }
         val minVotes = max(10, (min(width, height) * 0.10f).toInt())
         val candidates = ArrayList<Int>()
-        for (t in 0 until thetaCount) {
-            for (ri in 0 until rhoCount) {
-                if (acc[t * rhoCount + ri] >= minVotes) candidates.add(t * rhoCount + ri)
-            }
-        }
+        for (i in acc.indices) if (acc[i] >= minVotes) candidates.add(i)
         candidates.sortByDescending { acc[it] }
         data class Candidate(val theta: Int, val rho: Int, val votes: Int)
         val picked = ArrayList<Candidate>()
@@ -292,16 +281,10 @@ object FrameFeatureAnalyzer {
         return result
     }
 
-    private fun percentileThreshold(values: FloatArray, percentile: Double): Float {
-        val sample = ArrayList<Float>(1024)
-        val step = max(1, values.size / 1024)
-        var i = 0
-        while (i < values.size) {
-            sample.add(values[i])
-            i += step
-        }
-        if (sample.isEmpty()) return 0.24f
+    private fun percentileThreshold(buffers: Scratch, percentile: Double): Float {
+        val sample = buffers.sample
+        for (i in sample.indices) sample[i] = buffers.mag[i * buffers.sampleStep]
         sample.sort()
-        return sample[((sample.size - 1) * percentile).toInt().coerceIn(0, sample.size - 1)]
+        return sample[(sample.lastIndex * percentile).toInt()]
     }
 }

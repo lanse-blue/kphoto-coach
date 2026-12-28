@@ -4,7 +4,8 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
-import android.util.Log
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.util.AttributeSet
 import android.util.TypedValue
 import android.view.Gravity
@@ -41,7 +42,6 @@ class ProPanelView @JvmOverloads constructor(
     private var caps: CameraCapabilities? = null
     private var settings = CameraSettings()
     private var updatingUi = false
-    private var bound = false
 
     private var proSwitch: Switch? = null
     private var manualExposureSwitch: Switch? = null
@@ -74,50 +74,55 @@ class ProPanelView @JvmOverloads constructor(
     private var tintRow: View? = null
     private var zoomRow: View? = null
 
-    private val gold = Color.parseColor("#F6C453")
+    private val mint = Color.parseColor("#71E6C0")
     private val white = Color.WHITE
-    private val dim = Color.parseColor("#99FFFFFF")
-    private val red = Color.parseColor("#FF6B6B")
-    private val green = Color.parseColor("#35D07F")
+    private val dim = Color.parseColor("#BCC2CB")
+    private val surface = Color.parseColor("#23262D")
+    private val muted = Color.parseColor("#969FAB")
+
+    private fun rounded(color: Int, radius: Float) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radius).toFloat()
+    }
 
     init {
         orientation = VERTICAL
-        setBackgroundResource(R.drawable.bg_pro_panel)
+        background = rounded(Color.parseColor("#17191E"), 22f)
         isClickable = true
-        setPadding(dp(16f), dp(10f), dp(16f), dp(14f))
+        setPadding(dp(14f), dp(8f), dp(14f), dp(18f))
     }
 
     /** Builds the rows once the camera capabilities (and hardware ranges) are known. */
     fun bind(newCaps: CameraCapabilities, initial: CameraSettings) {
         caps = newCaps
         settings = initial
-        bound = true
         removeAllViews()
         resetReferences()
 
         addView(buildHeader())
-        addView(buildCapabilityText(newCaps))
-
-        proSwitch = buildSwitch("专业模式（关闭时为全自动）", settings.proMode) { checked ->
+        val mode = group()
+        proSwitch = buildSwitch("启用专业模式", settings.proMode) { checked ->
             settings = settings.copy(proMode = checked)
             syncUi()
             emit()
         }
-        addView(proSwitch)
+        mode.addView(proSwitch)
+        summary = buildSmallText("").apply { setTextColor(mint) }
+        mode.addView(summary)
 
-        addView(sectionTitle("曝光"))
-        manualExposureSwitch = buildSwitch("手动曝光（ISO + 快门）", settings.manualExposure) { checked ->
+        val exposure = group()
+        manualExposureSwitch = buildSwitch("手动曝光", settings.manualExposure, newCaps.manualExposureAvailable) { checked ->
             settings = settings.copy(manualExposure = checked)
             syncUi()
             emit()
         }
-        addView(manualExposureSwitch)
+        exposure.addView(manualExposureSwitch)
 
-        val iso = buildSliderRow("ISO", SLIDER_STEPS)
+        val iso = buildSliderRow("感光度 ISO", SLIDER_STEPS)
         isoRow = iso.container
         isoSeek = iso.seek
         isoValue = iso.value
-        addView(iso.container)
+        exposure.addView(iso.container)
         iso.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (!fromUser || updatingUi) return
@@ -138,7 +143,7 @@ class ProPanelView @JvmOverloads constructor(
         shutterRow = shutter.container
         shutterSeek = shutter.seek
         shutterValue = shutter.value
-        addView(shutter.container)
+        exposure.addView(shutter.container)
         shutter.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (!fromUser || updatingUi) return
@@ -159,7 +164,7 @@ class ProPanelView @JvmOverloads constructor(
         evRow = ev.container
         evSeek = ev.seek
         evValue = ev.value
-        addView(ev.container)
+        exposure.addView(ev.container)
         ev.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (!fromUser || updatingUi) return
@@ -175,22 +180,22 @@ class ProPanelView @JvmOverloads constructor(
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
-        exposureNote = buildSmallText("EV 仅在自动曝光时生效；手动曝光请调节 ISO 与快门。")
-        addView(exposureNote)
+        exposureNote = buildSmallText("")
+        exposure.addView(exposureNote)
 
-        addView(sectionTitle("对焦"))
-        manualFocusSwitch = buildSwitch("手动对焦", settings.manualFocus) { checked ->
+        val focusGroup = group()
+        manualFocusSwitch = buildSwitch("手动对焦", settings.manualFocus, newCaps.manualFocusAvailable) { checked ->
             settings = settings.copy(manualFocus = checked)
             syncUi()
             emit()
         }
-        addView(manualFocusSwitch)
+        focusGroup.addView(manualFocusSwitch)
 
         val focus = buildSliderRow("对焦距离", SLIDER_STEPS)
         focusRow = focus.container
         focusSeek = focus.seek
         focusValue = focus.value
-        addView(focus.container)
+        focusGroup.addView(focus.container)
         focus.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (!fromUser || updatingUi) return
@@ -205,19 +210,19 @@ class ProPanelView @JvmOverloads constructor(
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
-        addView(sectionTitle("白平衡"))
-        manualWbSwitch = buildSwitch("手动白平衡", settings.manualWhiteBalance) { checked ->
+        val wb = group()
+        manualWbSwitch = buildSwitch("手动白平衡", settings.manualWhiteBalance, newCaps.manualWhiteBalanceAvailable) { checked ->
             settings = settings.copy(manualWhiteBalance = checked)
             syncUi()
             emit()
         }
-        addView(manualWbSwitch)
+        wb.addView(manualWbSwitch)
 
         val kelvin = buildSliderRow("色温", KELVIN_MAX - KELVIN_MIN)
         kelvinRow = kelvin.container
         kelvinSeek = kelvin.seek
         kelvinValue = kelvin.value
-        addView(kelvin.container)
+        wb.addView(kelvin.container)
         kelvin.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (!fromUser || updatingUi) return
@@ -231,11 +236,11 @@ class ProPanelView @JvmOverloads constructor(
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
-        val tint = buildSliderRow("色调（偏绿 ↔ 偏品红）", 200)
+        val tint = buildSliderRow("色调 · 绿至品红", 200)
         tintRow = tint.container
         tintSeek = tint.seek
         tintValue = tint.value
-        addView(tint.container)
+        wb.addView(tint.container)
         tint.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (!fromUser || updatingUi) return
@@ -249,12 +254,12 @@ class ProPanelView @JvmOverloads constructor(
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
-        addView(sectionTitle("镜头"))
+        val lens = group()
         val zoom = buildSliderRow("变焦", SLIDER_STEPS)
         zoomRow = zoom.container
         zoomSeek = zoom.seek
         zoomValue = zoom.value
-        addView(zoom.container)
+        lens.addView(zoom.container)
         zoom.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (!fromUser || updatingUi) return
@@ -269,17 +274,12 @@ class ProPanelView @JvmOverloads constructor(
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
-        torchSwitch = buildSwitch("手电筒（持续补光）", settings.torch) { checked ->
+        torchSwitch = buildSwitch("持续补光", settings.torch, newCaps.torchSupported) { checked ->
             settings = settings.copy(torch = checked)
             emit()
         }
-        torchSwitch?.isEnabled = newCaps.torchSupported
-        addView(torchSwitch)
-
-        summary = buildSmallText("")
-        summary?.setTextColor(gold)
-        addView(summary)
-        addView(buildSmallText("参数是否生效取决于设备相机 HAL；不支持的项已自动禁用。点击画面其他区域调整人物位置。"))
+        lens.addView(torchSwitch)
+        addView(buildCapabilityText(newCaps))
 
         syncUi()
     }
@@ -317,13 +317,13 @@ class ProPanelView @JvmOverloads constructor(
             manualExposureSwitch?.isEnabled = pro && cap.manualExposureAvailable
             manualFocusSwitch?.isEnabled = pro && cap.manualFocusAvailable
             manualWbSwitch?.isEnabled = pro && cap.manualWhiteBalanceAvailable
-            torchSwitch?.isEnabled = cap.torchSupported
+            torchSwitch?.isEnabled = pro && cap.torchSupported
 
             val manualExp = pro && settings.manualExposure && cap.manualExposureAvailable
             manualExposureSwitch?.isChecked = manualExp
             val isoActive = manualExp
-            isoRow?.alpha = if (isoActive) 1f else 0.4f
-            shutterRow?.alpha = if (isoActive) 1f else 0.4f
+            isoRow?.visibility = if (isoActive) VISIBLE else GONE
+            shutterRow?.visibility = if (isoActive) VISIBLE else GONE
             isoSeek?.isEnabled = isoActive
             shutterSeek?.isEnabled = isoActive
             cap.isoRange?.let { range ->
@@ -351,12 +351,19 @@ class ProPanelView @JvmOverloads constructor(
             }
 
             val evRange = cap.evRange
-            val evActive = evRange != null && evRange.last > evRange.first && (!pro || !manualExp)
-            evRow?.alpha = if (evActive) 1f else 0.4f
+            val evAvailable = evRange != null && evRange.last > evRange.first && cap.evStep > 0f
+            val evActive = evAvailable && pro && !manualExp
+            evRow?.visibility = if (evAvailable && !manualExp) VISIBLE else GONE
+            exposureNote?.text = when {
+                manualExp -> "手动曝光时，通过感光度和快门调节亮度。"
+                !evAvailable -> "此镜头不支持曝光补偿。"
+                cap.manualExposureAvailable -> "开启手动曝光可调节感光度和快门。"
+                else -> "自动曝光时，可用 EV 调节亮度。"
+            }
             evSeek?.isEnabled = evActive
             if (evRange != null && cap.evStep > 0f) {
                 evSeek?.max = evRange.last - evRange.first
-                val idx = (settings.ev / cap.evStep).roundToInt().coerceIn(evRange)
+                val idx = if (pro) (settings.ev / cap.evStep).roundToInt().coerceIn(evRange) else 0
                 evSeek?.progress = idx - evRange.first
                 evValue?.text = CameraValueMath.formatEv(idx * cap.evStep)
             } else {
@@ -366,8 +373,7 @@ class ProPanelView @JvmOverloads constructor(
             val manualF = pro && settings.manualFocus && cap.manualFocusAvailable
             manualFocusSwitch?.isChecked = manualF
             val focusActive = manualF && cap.manualFocusAvailable
-            focusRow?.isEnabled = focusActive
-            focusRow?.alpha = if (focusActive) 1f else 0.4f
+            focusRow?.visibility = if (focusActive) VISIBLE else GONE
             focusSeek?.isEnabled = focusActive
             if (cap.manualFocusAvailable) {
                 settings = settings.copy(focusDistance = settings.focusDistance.coerceIn(0f, cap.minFocusDistance))
@@ -382,8 +388,8 @@ class ProPanelView @JvmOverloads constructor(
             val manualW = pro && settings.manualWhiteBalance && cap.manualWhiteBalanceAvailable
             manualWbSwitch?.isChecked = manualW
             val wbActive = manualW && cap.manualWhiteBalanceAvailable
-            kelvinRow?.alpha = if (wbActive) 1f else 0.4f
-            tintRow?.alpha = if (wbActive) 1f else 0.4f
+            kelvinRow?.visibility = if (wbActive) VISIBLE else GONE
+            tintRow?.visibility = if (wbActive) VISIBLE else GONE
             kelvinSeek?.isEnabled = wbActive
             tintSeek?.isEnabled = wbActive
             settings = settings.copy(
@@ -398,18 +404,18 @@ class ProPanelView @JvmOverloads constructor(
             tintValue?.text = formatTint(settings.whiteBalanceTint)
 
             val zoomAvailable = cap.zoomAvailable
-            if (zoomRow != null && zoomRow!!.visibility != if (zoomAvailable) View.VISIBLE else View.GONE) {
-                zoomRow?.visibility = if (zoomAvailable) View.VISIBLE else View.GONE
-            }
+            zoomRow?.visibility = if (zoomAvailable) VISIBLE else GONE
+            zoomSeek?.isEnabled = pro && zoomAvailable
             if (zoomAvailable) {
                 settings = settings.copy(zoom = settings.zoom.coerceIn(cap.zoomMin, cap.zoomMax))
                 zoomSeek?.max = SLIDER_STEPS
+                val effectiveZoom = if (pro) settings.zoom else 1f
                 zoomSeek?.progress =
-                    ((settings.zoom - cap.zoomMin) / (cap.zoomMax - cap.zoomMin) * SLIDER_STEPS)
+                    ((effectiveZoom - cap.zoomMin) / (cap.zoomMax - cap.zoomMin) * SLIDER_STEPS)
                         .roundToInt().coerceIn(0, SLIDER_STEPS)
-                zoomValue?.text = CameraValueMath.formatZoom(settings.zoom)
+                zoomValue?.text = CameraValueMath.formatZoom(effectiveZoom)
             }
-            torchSwitch?.isChecked = settings.torch
+            torchSwitch?.isChecked = pro && cap.torchSupported && settings.torch
 
             summary?.text = buildSummary()
         } finally {
@@ -420,26 +426,24 @@ class ProPanelView @JvmOverloads constructor(
     private fun buildSummary(): String {
         val cap = caps ?: return ""
         if (!settings.proMode) {
-            val evText = CameraValueMath.formatEv(settings.ev)
-            return "当前：自动 · EV $evText · 变焦 ${CameraValueMath.formatZoom(settings.zoom)}" +
-                if (settings.torch) " · 补光" else ""
+            return "当前为全自动，开启后可调节下方参数。"
         }
         val parts = mutableListOf<String>()
-        parts += "专业"
         parts += if (settings.manualExposure && cap.manualExposureAvailable) {
             "ISO ${settings.iso} · ${CameraValueMath.formatShutter(settings.shutterNs)}"
         } else {
-            "EV ${CameraValueMath.formatEv(settings.ev)}"
+            if (cap.evStep > 0f && cap.evRange?.let { it.last > it.first } == true)
+                "EV ${CameraValueMath.formatEv(settings.ev)}" else "自动曝光"
         }
         parts += if (settings.manualFocus && cap.manualFocusAvailable) {
-            "MF ${CameraValueMath.formatFocus(settings.focusDistance)}"
-        } else "AF"
+            "对焦 ${CameraValueMath.formatFocus(settings.focusDistance)}"
+        } else "自动对焦"
         parts += if (settings.manualWhiteBalance && cap.manualWhiteBalanceAvailable) {
             "${settings.whiteBalanceKelvin}K"
-        } else "AWB"
+        } else "自动白平衡"
         parts += CameraValueMath.formatZoom(settings.zoom)
-        if (settings.torch) parts += "补光"
-        return "当前：" + parts.joinToString(" · ")
+        if (cap.torchSupported && settings.torch) parts += "补光"
+        return parts.joinToString(" · ")
     }
 
     private fun buildHeader(): View {
@@ -448,43 +452,34 @@ class ProPanelView @JvmOverloads constructor(
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(context).apply {
-            text = "专业模式"
-            setTextColor(gold)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            text = "专业调节"
+            setTextColor(white)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
             setTypeface(Typeface.DEFAULT_BOLD)
         }
         row.addView(title, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        val reset = TextView(context).apply {
-            text = "重置"
-            setTextColor(dim)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
-            isClickable = true
-            setOnClickListener { onReset?.invoke() }
+        fun action(label: String, primary: Boolean, click: () -> Unit) = TextView(context).apply {
+            text = label
+            setTextColor(if (primary) Color.parseColor("#10251F") else dim)
+            textSize = 14f
+            gravity = Gravity.CENTER
+            minimumHeight = dp(44f)
+            setPadding(dp(13f), 0, dp(13f), 0)
+            background = RippleDrawable(ColorStateList.valueOf(0x33000000),
+                rounded(if (primary) mint else surface, 22f), null)
+            isFocusable = true
+            setOnClickListener { click() }
         }
-        row.addView(reset)
-        val close = TextView(context).apply {
-            text = "收起"
-            setTextColor(white)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(dp(14f), dp(6f), dp(4f), dp(6f))
-            isClickable = true
-            setOnClickListener {
-                Log.d("KPhotoCoach", "panel close clicked")
-                onClose?.invoke()
-            }
-        }
-        row.addView(close)
+        row.addView(action("重置", false) { onReset?.invoke() })
+        row.addView(action("收起", true) { onClose?.invoke() },
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8f) })
         return row
     }
 
     private fun buildCapabilityText(cap: CameraCapabilities): TextView {
         val parts = mutableListOf<String>()
-        parts += cap.hardwareLevelLabel
-        parts += if (cap.manualExposureAvailable) "手动曝光 ✓" else "手动曝光 ✗"
-        parts += if (cap.manualFocusAvailable) "手动对焦 ✓" else "手动对焦 ✗"
-        parts += if (cap.manualWhiteBalanceAvailable) "手动白平衡 ✓" else "手动白平衡 ✗"
-        parts += if (cap.rawSupported) "RAW ✓" else "RAW ✗"
+        parts += "镜头能力 · ${cap.hardwareLevelLabel}"
+        parts += if (cap.rawSupported) "硬件支持 RAW" else "不支持 RAW"
         val line1 = parts.joinToString(" · ")
         val line2 = buildString {
             append("ISO ")
@@ -492,34 +487,36 @@ class ProPanelView @JvmOverloads constructor(
             append(" · 快门 ")
             cap.exposureTimeRangeNs?.let { append("${CameraValueMath.formatShutter(it.first)}–${CameraValueMath.formatShutter(it.last)}") } ?: append("不支持")
             append(" · 对焦 ")
-            append(if (cap.manualFocusAvailable) "0–${CameraValueMath.formatFocus(cap.minFocusDistance)}" else "不支持")
+            append(if (cap.manualFocusAvailable) "${CameraValueMath.formatFocus(cap.minFocusDistance)}–∞" else "自动")
             append(" · 变焦 ")
             append(if (cap.zoomAvailable) "%.1fx–%.1fx".format(cap.zoomMin, cap.zoomMax) else "1.0x")
         }
         return buildSmallText("$line1\n$line2").apply {
             setTextColor(dim)
-            setPadding(0, dp(2f), 0, dp(6f))
+            setPadding(dp(6f), dp(12f), dp(6f), dp(6f))
         }
     }
 
-    private fun buildSwitch(textValue: String, checked: Boolean, onChange: (Boolean) -> Unit): Switch {
+    private fun buildSwitch(textValue: String, checked: Boolean, supported: Boolean = true, onChange: (Boolean) -> Unit): Switch {
         return Switch(context).apply {
-            text = textValue
-            setTextColor(white)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            text = if (supported) textValue else "$textValue · 不支持"
+            setTextColor(ColorStateList(arrayOf(intArrayOf(android.R.attr.state_enabled), intArrayOf()),
+                intArrayOf(white, muted)))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            minimumHeight = dp(48f)
+            switchPadding = dp(8f)
             isChecked = checked
             isSaveEnabled = false
             thumbTintList = ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(gold, Color.parseColor("#B0FFFFFF"))
+                intArrayOf(mint, dim)
             )
             trackTintList = ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(Color.parseColor("#66F6C453"), Color.parseColor("#33FFFFFF"))
+                intArrayOf(Color.parseColor("#6671E6C0"), Color.parseColor("#33FFFFFF"))
             )
             setOnCheckedChangeListener { _, isChecked ->
                 if (updatingUi) return@setOnCheckedChangeListener
-                Log.d("KPhotoCoach", "switch '$textValue' -> $isChecked")
                 onChange(isChecked)
             }
             setPadding(0, dp(2f), 0, dp(2f))
@@ -548,37 +545,46 @@ class ProPanelView @JvmOverloads constructor(
         }
         val value = TextView(context).apply {
             text = "—"
-            setTextColor(gold)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(mint)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            fontFeatureSettings = "tnum"
         }
         header.addView(name, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         header.addView(value, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         container.addView(header)
         val seek = SeekBar(context).apply {
             this.max = max
-            progressTintList = ColorStateList.valueOf(gold)
-            thumbTintList = ColorStateList.valueOf(gold)
+            contentDescription = label
+            minimumHeight = dp(44f)
+            val tint = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_enabled), intArrayOf()),
+                intArrayOf(mint, muted))
+            progressTintList = tint
+            thumbTintList = tint
+            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#565D68"))
             isSaveEnabled = false
         }
         container.addView(seek, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         return SliderRow(container, seek, value)
     }
 
-    private fun sectionTitle(title: String): TextView {
-        return TextView(context).apply {
-            text = title
-            setTextColor(gold)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTypeface(Typeface.DEFAULT_BOLD)
-            setPadding(0, dp(10f), 0, dp(2f))
+    private fun group(): LinearLayout {
+        val card = LinearLayout(context).apply {
+            orientation = VERTICAL
+            background = rounded(surface, 16f)
+            setPadding(dp(14f), dp(4f), dp(14f), dp(6f))
         }
+        addView(card, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8f)
+        })
+        return card
     }
 
     private fun buildSmallText(value: String): TextView {
         return TextView(context).apply {
             text = value
             setTextColor(dim)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setLineSpacing(0f, 1.15f)
             setPadding(0, dp(2f), 0, dp(2f))
         }
