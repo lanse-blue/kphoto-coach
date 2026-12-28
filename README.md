@@ -1,5 +1,7 @@
 # 构图教练（K-Photo Coach）
 
+[下载 v1.0.2 测试版](https://github.com/lanse-blue/kphoto-coach/releases/tag/v1.0.2) · [中文更新日志](CHANGELOG.md)
+
 受抖音博主「k教摄影」启发做的安卓原生 App 原型：打开相机取景，App 在手机本地实时识别画面，并直接告诉你**人物应该放在画面哪个位置、该靠近还是后退、头顶/脚下留白是否合适、机位该抬高还是放低、该切 2x 还是广角、画面是否太乱/太杂/线条穿头、构图画幅怎么选**。规则依据见 [docs/k-teacher-distillation-v1.md](docs/k-teacher-distillation-v1.md)，机器可读规则见 [docs/k-teacher-rules-v1.json](docs/k-teacher-rules-v1.json)。
 
 所有识别都在手机本地完成（ML Kit 端侧模型 + 传感器），画面不会上传，App 只申请相机权限。
