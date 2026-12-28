@@ -1,0 +1,31 @@
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+.DS_Store
+captures/
+.externalNativeBuild/
+.cxx/
+
+# 原始蒸馏素材（体积大，不随仓库分发）
+docs/pipeline/videos/
+docs/pipeline/frames/
+docs/pipeline/frames-test/
+docs/pipeline/ocr/
+docs/douyin-posts-raw.json
+docs/douyin-detail-sample.json
+
+# 根目录调试/临时截图，仅保留 README 引用的图片
+/*.png
+/*.jpg
+!/camera-v1-home.png
+!/camera-v1-presets.png
+!/camera-v1-center.png
+!/camera2-live.png
+!/camera2-pro-panel.png
+!/camera2-emulator-2.png
+!/phone-p0-portrait.png
+!/phone-p0-checkin.png
